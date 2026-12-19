@@ -122,7 +122,7 @@ jobs:
 
           cat > WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherRefreshWorker.kt <<'EOF'
           package com.argha.weatheroutfit
-
+          
           import android.Manifest
           import android.content.pm.PackageManager
           import android.location.Location
@@ -138,147 +138,151 @@ jobs:
           import java.text.SimpleDateFormat
           import java.util.Date
           import java.util.Locale
-
+          
           class WeatherRefreshWorker(context: android.content.Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-              override suspend fun doWork(): Result {
-                  return try {
-                      val loc = getLocation()
-                      val lat = loc?.latitude ?: 22.5958
-                      val lon = loc?.longitude ?: 88.2636
-                      val weather = fetchWeather(lat, lon)
-                      applicationContext.getSharedPreferences("weather_widget", android.content.Context.MODE_PRIVATE)
-                          .edit()
-                          .putString("temperature", "${weather.temp.toInt()}°")
-                          .putString("feels", "Feels like ${weather.feels.toInt()}°")
-                          .putString("description", weather.description)
-                          .putString("humidity", "${weather.humidity}%")
-                          .putString("wind", "${weather.wind.toInt()} km/h")
-                          .putString("rain", "${weather.rain}%")
-                          .putString("outfit", weather.outfit)
-                          .putString("extra", weather.extra)
-                          .putString("place", if (loc == null) "Howrah · approximate" else "Local forecast")
-                          .putString("updated", SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date()))
-                          .putString("status", "Updated")
-                          .apply()
-
-                      val appWidgetManager = android.appwidget.AppWidgetManager.getInstance(applicationContext)
-                      val component = android.content.ComponentName(applicationContext, WeatherWidgetReceiver::class.java)
-                      val widgetIds = appWidgetManager.getAppWidgetIds(component)
-                      val views = WeatherWidgetReceiver.buildRemoteViews(applicationContext)
-                      appWidgetManager.updateAppWidget(widgetIds, views)
-                      Result.success()
-                  } catch (e: Exception) {
-                      Log.e("WeatherRefreshWorker", "Weather refresh failed", e)
-                      applicationContext.getSharedPreferences("weather_widget", android.content.Context.MODE_PRIVATE)
-                          .edit().putString("status", "Update failed — open app and retry").apply()
-                      Result.retry()
-                  }
+              override suspend fun doWork(): Result = try {
+                  val loc = getLocation()
+                  val lat = loc?.latitude ?: 22.5958
+                  val lon = loc?.longitude ?: 88.2636
+                  val w = fetchWeather(lat, lon)
+                  applicationContext.getSharedPreferences("weather_widget", android.content.Context.MODE_PRIVATE).edit()
+                      .putString("temperature", w.temp.toInt().toString() + "°")
+                      .putString("feels", "Feels like " + w.feels.toInt() + "°")
+                      .putString("description", w.description)
+                      .putString("weather_icon", w.icon)
+                      .putString("humidity", w.humidity.toString() + "%")
+                      .putString("wind", w.wind.toInt().toString() + " km/h")
+                      .putString("rain", w.rain.toString() + "%")
+                      .putString("outfit", w.outfit)
+                      .putString("extra", w.extra)
+                      .putString("hourly", w.hourly)
+                      .putString("sunrise", w.sunrise)
+                      .putString("sunset", w.sunset)
+                      .putString("place", if (loc == null) "HOWRAH · LOCAL FORECAST" else "LOCAL FORECAST")
+                      .putString("updated", SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date()))
+                      .putString("status", "Updated").apply()
+                  val mgr = android.appwidget.AppWidgetManager.getInstance(applicationContext)
+                  val ids = mgr.getAppWidgetIds(android.content.ComponentName(applicationContext, WeatherWidgetReceiver::class.java))
+                  mgr.updateAppWidget(ids, WeatherWidgetReceiver.buildRemoteViews(applicationContext))
+                  Result.success()
+              } catch (e: Exception) {
+                  Log.e("WeatherRefreshWorker", "Weather refresh failed", e)
+                  applicationContext.getSharedPreferences("weather_widget", android.content.Context.MODE_PRIVATE)
+                      .edit().putString("status", "Update failed — open app and retry").apply()
+                  Result.retry()
               }
-
+          
               private suspend fun getLocation(): Location? {
                   val fine = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                   val coarse = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                   if (!fine && !coarse) return null
-                  return try { LocationServices.getFusedLocationProviderClient(applicationContext).lastLocation.await() }
-                  catch (_: SecurityException) { null }
-                  catch (_: Exception) { null }
+                  return try { LocationServices.getFusedLocationProviderClient(applicationContext).lastLocation.await() } catch (_: Exception) { null }
               }
-
+          
               private fun fetchWeather(lat: Double, lon: Double): Weather {
-                  val endpoint = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&hourly=precipitation_probability&forecast_days=1&timezone=auto"
-                  val connection = URL(endpoint).openConnection() as HttpURLConnection
-                  connection.connectTimeout = 15000
-                  connection.readTimeout = 15000
-                  connection.requestMethod = "GET"
+                  val endpoint = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon +
+                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m" +
+                      "&hourly=temperature_2m,precipitation_probability,weather_code&daily=sunrise,sunset&forecast_days=1&timezone=auto"
+                  val conn = URL(endpoint).openConnection() as HttpURLConnection
+                  conn.connectTimeout = 15000
+                  conn.readTimeout = 15000
                   try {
-                      val code = connection.responseCode
-                      if (code !in 200..299) throw IllegalStateException("Weather API returned HTTP $code")
-                      val root = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                      val current = root.getJSONObject("current")
+                      if (conn.responseCode !in 200..299) error("Weather API HTTP " + conn.responseCode)
+                      val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                      val cur = root.getJSONObject("current")
                       val hourly = root.getJSONObject("hourly")
-                      val hour = current.getString("time").take(13)
-                      var rain = 0
                       val times = hourly.getJSONArray("time")
-                      val probabilities = hourly.getJSONArray("precipitation_probability")
+                      val temps = hourly.getJSONArray("temperature_2m")
+                      val probs = hourly.getJSONArray("precipitation_probability")
+                      val codes = hourly.getJSONArray("weather_code")
+                      val now = cur.getString("time").take(13)
+                      val next = mutableListOf<String>()
                       for (i in 0 until times.length()) {
-                          if (times.getString(i).startsWith(hour)) {
-                              rain = probabilities.optInt(i)
-                              break
+                          val t = times.getString(i)
+                          if (t > now && next.size < 3) {
+                              val hh = t.substringAfter("T").take(2).toInt()
+                              val label = when { hh == 0 -> "12a"; hh < 12 -> hh.toString() + "a"; hh == 12 -> "12p"; else -> (hh - 12).toString() + "p" }
+                              next.add(label + "  " + weatherSymbol(codes.optInt(i)) + " " + temps.optDouble(i).toInt() + "°")
                           }
                       }
-                      val temp = current.getDouble("temperature_2m")
-                      val feels = current.getDouble("apparent_temperature")
-                      val humidity = current.getInt("relative_humidity_2m")
-                      val wind = current.getDouble("wind_speed_10m")
-                      val codeValue = current.getInt("weather_code")
-                      val description = when (codeValue) {
-                          0 -> "Clear sky"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Overcast"
-                          45, 48 -> "Foggy conditions"; in 51..57 -> "Drizzle"; in 61..67 -> "Rain"
-                          in 71..77 -> "Snow"; in 80..82 -> "Rain showers"; in 85..86 -> "Snow showers"
-                          in 95..99 -> "Thunderstorm"; else -> "Current conditions"
-                      }
+                      val daily = root.getJSONObject("daily")
+                      val sunrise = clock(daily.getJSONArray("sunrise").optString(0))
+                      val sunset = clock(daily.getJSONArray("sunset").optString(0))
+                      val temp = cur.getDouble("temperature_2m")
+                      val feels = cur.getDouble("apparent_temperature")
+                      val humidity = cur.getInt("relative_humidity_2m")
+                      val wind = cur.getDouble("wind_speed_10m")
+                      val code = cur.getInt("weather_code")
+                      val rain = probs.optInt((0 until times.length()).firstOrNull { times.getString(it).startsWith(now) } ?: 0)
                       val top = when {
-                          feels >= 32 -> "Breathable cotton T-shirt or linen shirt."
-                          feels >= 25 -> "T-shirt or lightweight casual shirt."
-                          feels >= 18 -> "Shirt with a light overshirt."
-                          feels >= 12 -> "Sweater or hoodie with full-length trousers."
-                          else -> "Warm jacket and full-length trousers."
+                          feels >= 32 -> "Breathable cotton tee or linen shirt"
+                          feels >= 25 -> "Lightweight shirt or relaxed tee"
+                          feels >= 18 -> "Shirt with a light overshirt"
+                          feels >= 12 -> "Sweater or hoodie with full-length trousers"
+                          else -> "Warm jacket with full-length trousers"
                       }
-                      val bottom = when {
-                          feels >= 30 -> "Lightweight relaxed trousers or shorts."
-                          feels >= 20 -> "Jeans or chinos."
-                          else -> "Full-length trousers."
-                      }
-                      val wet = rain >= 35 || codeValue in 51..67 || codeValue in 80..82 || codeValue in 95..99
-                      val extra = buildString {
-                          append(bottom).append(" ")
-                          append(if (wet) "Choose grippy shoes; avoid suede. Carry an umbrella." else "Sneakers or comfortable everyday shoes.")
-                          if (wind >= 25) append(" It is windy; secure loose layers.")
-                          if (feels >= 30) append(" Stay hydrated; avoid heavy fabrics.")
-                      }
-                      return Weather(temp, feels, humidity, wind, rain, description, top, extra)
-                  } finally {
-                      connection.disconnect()
-                  }
+                      val bottom = if (feels >= 30) "Lightweight trousers or shorts." else if (feels >= 20) "Jeans or chinos." else "Full-length trousers."
+                      val wet = rain >= 35 || code in 51..67 || code in 80..82 || code in 95..99
+                      val extra = bottom + " " + if (wet) "Grippy shoes recommended; carry an umbrella." else "Sneakers or comfortable everyday shoes."
+                      return Weather(temp, feels, humidity, wind, rain, weatherText(code), weatherSymbol(code), top, extra,
+                          if (next.isEmpty()) "Hourly forecast unavailable" else next.joinToString("     "), sunrise, sunset)
+                  } finally { conn.disconnect() }
               }
-
-              private data class Weather(
-                  val temp: Double, val feels: Double, val humidity: Int, val wind: Double,
-                  val rain: Int, val description: String, val outfit: String, val extra: String
-              )
+          
+              private fun weatherSymbol(code: Int) = when (code) {
+                  0 -> "☀"; 1, 2 -> "🌤"; 3 -> "☁"; 45, 48 -> "🌫"
+                  in 51..67 -> "🌧"; in 71..77 -> "❄"; in 80..82 -> "🌦"; in 95..99 -> "⛈"; else -> "☁"
+              }
+              private fun weatherText(code: Int) = when (code) {
+                  0 -> "Clear sky"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Overcast"
+                  45, 48 -> "Foggy conditions"; in 51..57 -> "Drizzle"; in 61..67 -> "Rain"
+                  in 71..77 -> "Snow"; in 80..82 -> "Rain showers"; in 95..99 -> "Thunderstorm"; else -> "Current conditions"
+              }
+              private fun clock(value: String): String {
+                  return try {
+                      val parts = value.substringAfter("T").split(":")
+                      val h = parts[0].toInt()
+                      val suffix = if (h < 12) "AM" else "PM"
+                      ((if (h % 12 == 0) 12 else h % 12).toString() + ":" + parts[1] + " " + suffix)
+                  } catch (_: Exception) { "--" }
+              }
+              private data class Weather(val temp: Double, val feels: Double, val humidity: Int, val wind: Double, val rain: Int,
+                  val description: String, val icon: String, val outfit: String, val extra: String, val hourly: String, val sunrise: String, val sunset: String)
           }
           EOF
 
           cat > WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherWidget.kt <<'EOF'
           package com.argha.weatheroutfit
-
+          
           import android.appwidget.AppWidgetManager
           import android.appwidget.AppWidgetProvider
-          import android.content.ComponentName
           import android.content.Context
           import android.widget.RemoteViews
-
+          
           class WeatherWidgetReceiver : AppWidgetProvider() {
               override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-                  val views = buildRemoteViews(context)
-                  manager.updateAppWidget(ids, views)
+                  manager.updateAppWidget(ids, buildRemoteViews(context))
               }
-
               companion object {
                   fun buildRemoteViews(context: Context): RemoteViews {
-                      val prefs = context.getSharedPreferences("weather_widget", Context.MODE_PRIVATE)
-                      val views = RemoteViews(context.packageName, R.layout.weather_widget)
-                      views.setTextViewText(R.id.widget_place, prefs.getString("place", "Howrah") ?: "Howrah")
-                      views.setTextViewText(R.id.widget_temperature, prefs.getString("temperature", "--°") ?: "--°")
-                      views.setTextViewText(R.id.widget_description, prefs.getString("description", "Open app and refresh") ?: "")
-                      views.setTextViewText(R.id.widget_feels, prefs.getString("feels", "Feels like --°") ?: "")
-                      views.setTextViewText(R.id.widget_humidity, "Humidity  " + (prefs.getString("humidity", "--") ?: "--"))
-                      views.setTextViewText(R.id.widget_wind, "Wind  " + (prefs.getString("wind", "--") ?: "--"))
-                      views.setTextViewText(R.id.widget_rain, "Rain  " + (prefs.getString("rain", "--") ?: "--"))
-                      views.setTextViewText(R.id.widget_outfit, prefs.getString("outfit", "Tap refresh in the app for outfit advice.") ?: "")
-                      views.setTextViewText(R.id.widget_extra, prefs.getString("extra", "") ?: "")
-                      views.setTextViewText(R.id.widget_updated, "Updated " + (prefs.getString("updated", "not yet") ?: "not yet"))
-                      return views
+                      val p = context.getSharedPreferences("weather_widget", Context.MODE_PRIVATE)
+                      val v = RemoteViews(context.packageName, R.layout.weather_widget)
+                      fun s(key: String, fallback: String = "") = p.getString(key, fallback) ?: fallback
+                      v.setTextViewText(R.id.widget_place, s("place", "HOWRAH · LOCAL FORECAST"))
+                      v.setTextViewText(R.id.widget_temperature, s("temperature", "--°"))
+                      v.setTextViewText(R.id.widget_icon, s("weather_icon", "☀"))
+                      v.setTextViewText(R.id.widget_description, s("description", "Open app and refresh"))
+                      v.setTextViewText(R.id.widget_feels, s("feels", "Feels like --°"))
+                      v.setTextViewText(R.id.widget_humidity, "Humidity  " + s("humidity", "--"))
+                      v.setTextViewText(R.id.widget_wind, "Wind  " + s("wind", "--"))
+                      v.setTextViewText(R.id.widget_rain, "Rain  " + s("rain", "--"))
+                      v.setTextViewText(R.id.widget_outfit, s("outfit", "Refresh for outfit advice"))
+                      v.setTextViewText(R.id.widget_extra, s("extra"))
+                      v.setTextViewText(R.id.widget_hourly, s("hourly", "Hourly forecast loading"))
+                      v.setTextViewText(R.id.widget_sunrise, "SUNRISE  " + s("sunrise", "--"))
+                      v.setTextViewText(R.id.widget_sunset, "SUNSET  " + s("sunset", "--"))
+                      v.setTextViewText(R.id.widget_updated, "UPDATED  " + s("updated", "--"))
+                      return v
                   }
               }
           }
@@ -288,23 +292,53 @@ jobs:
           cat > WeatherOutfitAdvisor/app/src/main/res/layout/weather_widget.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-              android:layout_width="match_parent"
-              android:layout_height="match_parent"
-              android:orientation="vertical"
-              android:padding="14dp"
-              android:background="#142030">
-              <TextView android:id="@+id/widget_place" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Howrah" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
-              <TextView android:id="@+id/widget_temperature" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="--°" android:textColor="#FFDA8F" android:textSize="30sp" android:textStyle="bold" />
-              <TextView android:id="@+id/widget_description" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Waiting for forecast" android:textColor="#FFFFFF" android:textSize="13sp" />
-              <TextView android:id="@+id/widget_feels" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Feels like --°" android:textColor="#B4C5D5" android:textSize="11sp" />
-              <TextView android:id="@+id/widget_humidity" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Humidity --" android:textColor="#FFFFFF" android:textSize="11sp" />
-              <TextView android:id="@+id/widget_wind" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Wind --" android:textColor="#FFFFFF" android:textSize="11sp" />
-              <TextView android:id="@+id/widget_rain" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Rain --" android:textColor="#FFFFFF" android:textSize="11sp" />
-              <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="WHAT TO WEAR" android:textColor="#FFDA8F" android:textSize="10sp" android:textStyle="bold" android:paddingTop="7dp" />
-              <TextView android:id="@+id/widget_outfit" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Tap refresh in the app." android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
-              <TextView android:id="@+id/widget_extra" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="" android:textColor="#CAD7E4" android:textSize="10sp" />
-              <TextView android:id="@+id/widget_updated" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Updated --" android:textColor="#8297AC" android:textSize="9sp" android:paddingTop="5dp" />
+              android:layout_width="match_parent" android:layout_height="match_parent"
+              android:orientation="vertical" android:padding="16dp" android:background="#111D2C">
+              <TextView android:id="@+id/widget_place" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="LOCAL FORECAST" android:textColor="#B9C6D5" android:textSize="11sp" android:letterSpacing="0.08" android:textStyle="bold" />
+              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                  <TextView android:id="@+id/widget_temperature" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                      android:text="14°" android:textColor="#F5CE83" android:textSize="44sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/widget_icon" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:text="☀" android:textColor="#F5CE83" android:textSize="34sp" android:paddingRight="8dp" />
+              </LinearLayout>
+              <TextView android:id="@+id/widget_description" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="Clear sky" android:textColor="#F4F2ED" android:textSize="16sp" />
+              <TextView android:id="@+id/widget_feels" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="Feels like 13°" android:textColor="#AEBBCC" android:textSize="12sp" android:paddingBottom="7dp" />
+              <TextView android:id="@+id/widget_humidity" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="Humidity --" android:textColor="#E1E7EE" android:textSize="11sp" />
+              <TextView android:id="@+id/widget_wind" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="Wind --" android:textColor="#E1E7EE" android:textSize="11sp" />
+              <TextView android:id="@+id/widget_rain" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="Rain --" android:textColor="#E1E7EE" android:textSize="11sp" android:paddingBottom="9dp" />
+              <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="WHAT TO WEAR"
+                  android:textColor="#F5CE83" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.08" />
+              <TextView android:id="@+id/widget_outfit" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="Sweater or hoodie" android:textColor="#F4F2ED" android:textSize="14sp" android:textStyle="bold" android:paddingTop="3dp" />
+              <TextView android:id="@+id/widget_extra" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="Full-length trousers · everyday shoes" android:textColor="#AEBBCC" android:textSize="11sp" android:paddingBottom="8dp" />
+              <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="NEXT HOURS"
+                  android:textColor="#F5CE83" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.08" />
+              <TextView android:id="@+id/widget_hourly" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="1a ☀ 13°     2a ☀ 12°     3a ☀ 12°" android:textColor="#E1E7EE" android:textSize="11sp" android:paddingTop="4dp" android:paddingBottom="8dp" />
+              <TextView android:id="@+id/widget_sunrise" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="SUNRISE  --" android:textColor="#AEBBCC" android:textSize="10sp" />
+              <TextView android:id="@+id/widget_sunset" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="SUNSET  --" android:textColor="#AEBBCC" android:textSize="10sp" />
+              <TextView android:id="@+id/widget_updated" android:layout_width="match_parent" android:layout_height="wrap_content"
+                  android:text="UPDATED  --" android:textColor="#71869B" android:textSize="9sp" android:paddingTop="6dp" />
           </LinearLayout>
+          EOF
+          cat > WeatherOutfitAdvisor/app/src/main/res/xml/weather_widget_info.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp"
+              android:minHeight="250dp"
+              android:updatePeriodMillis="0"
+              android:initialLayout="@layout/weather_widget"
+              android:resizeMode="horizontal|vertical"
+              android:widgetCategory="home_screen" />
           EOF
       - name: Configure Android JVM targets
         run: |
