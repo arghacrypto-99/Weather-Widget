@@ -171,6 +171,296 @@ jobs:
           p.write_text(s)
           PY
 
+      - name: Replace app, worker and widget with diagnostic-safe implementation
+        run: |
+          cat > WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/MainActivity.kt <<'EOF'
+          package com.argha.weatheroutfit
+
+          import android.Manifest
+          import android.content.pm.PackageManager
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.activity.ComponentActivity
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.core.content.ContextCompat
+          import androidx.work.ExistingPeriodicWorkPolicy
+          import androidx.work.ExistingWorkPolicy
+          import androidx.work.PeriodicWorkRequestBuilder
+          import androidx.work.OneTimeWorkRequestBuilder
+          import androidx.work.WorkInfo
+          import androidx.work.WorkManager
+          import java.util.concurrent.TimeUnit
+
+          class MainActivity : ComponentActivity() {
+              private lateinit var status: TextView
+              private val permissionLauncher = registerForActivityResult(
+                  ActivityResultContracts.RequestMultiplePermissions()
+              ) { grants ->
+                  if (grants.values.any { it }) scheduleAndRefresh()
+                  else status.text = "Location permission was not granted. Tap refresh to try again."
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(48, 64, 48, 48)
+                  }
+                  layout.addView(TextView(this).apply {
+                      text = "Weather Outfit Advisor\n\nYour local weather and outfit advice appear in the home-screen widget."
+                      textSize = 18f
+                  })
+                  status = TextView(this).apply {
+                      text = "Tap below to fetch the latest forecast."
+                      textSize = 14f
+                      setPadding(0, 32, 0, 24)
+                  }
+                  layout.addView(status)
+                  layout.addView(Button(this).apply {
+                      text = "REFRESH WEATHER NOW"
+                      setOnClickListener { requestLocationAndRefresh() }
+                  })
+                  setContentView(layout)
+              }
+
+              private fun requestLocationAndRefresh() {
+                  val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                  val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                  if (fine || coarse) scheduleAndRefresh()
+                  else permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+              }
+
+              private fun scheduleAndRefresh() {
+                  status.text = "Fetching weather for your location…"
+                  val wm = WorkManager.getInstance(this)
+                  val periodic = PeriodicWorkRequestBuilder<WeatherRefreshWorker>(30, TimeUnit.MINUTES).build()
+                  wm.enqueueUniquePeriodicWork("weather-refresh-periodic", ExistingPeriodicWorkPolicy.UPDATE, periodic)
+                  val request = OneTimeWorkRequestBuilder<WeatherRefreshWorker>().build()
+                  wm.enqueueUniqueWork("weather-refresh-now", ExistingWorkPolicy.REPLACE, request)
+                  wm.getWorkInfosForUniqueWorkLiveData("weather-refresh-now").observe(this) { infos ->
+                      val info = infos?.firstOrNull() ?: return@observe
+                      status.text = when (info.state) {
+                          WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> "Fetching weather…"
+                          WorkInfo.State.SUCCEEDED -> "Weather updated. Return to your home screen; the widget should now show the forecast."
+                          WorkInfo.State.FAILED -> "Weather update failed. Check your internet connection and tap refresh again."
+                          WorkInfo.State.CANCELLED -> "Refresh was cancelled. Tap refresh to try again."
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat > WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherRefreshWorker.kt <<'EOF'
+          package com.argha.weatheroutfit
+
+          import android.Manifest
+          import android.content.pm.PackageManager
+          import android.location.Location
+          import android.util.Log
+          import androidx.core.content.ContextCompat
+          import androidx.work.CoroutineWorker
+          import androidx.work.WorkerParameters
+          import com.google.android.gms.location.LocationServices
+          import kotlinx.coroutines.tasks.await
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          class WeatherRefreshWorker(context: android.content.Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+              override suspend fun doWork(): Result {
+                  return try {
+                      val loc = getLocation()
+                      val lat = loc?.latitude ?: 22.5958
+                      val lon = loc?.longitude ?: 88.2636
+                      val weather = fetchWeather(lat, lon)
+                      applicationContext.getSharedPreferences("weather_widget", android.content.Context.MODE_PRIVATE)
+                          .edit()
+                          .putString("temperature", "${weather.temp.toInt()}°")
+                          .putString("feels", "Feels like ${weather.feels.toInt()}°")
+                          .putString("description", weather.description)
+                          .putString("humidity", "${weather.humidity}%")
+                          .putString("wind", "${weather.wind.toInt()} km/h")
+                          .putString("rain", "${weather.rain}%")
+                          .putString("outfit", weather.outfit)
+                          .putString("extra", weather.extra)
+                          .putString("place", if (loc == null) "Howrah · approximate" else "Local forecast")
+                          .putString("updated", SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date()))
+                          .putString("status", "Updated")
+                          .apply()
+
+                      val manager = androidx.glance.appwidget.GlanceAppWidgetManager(applicationContext)
+                      manager.getGlanceIds(WeatherOutfitWidget::class.java).forEach { id ->
+                          WeatherOutfitWidget().update(applicationContext, id)
+                      }
+                      Result.success()
+                  } catch (e: Exception) {
+                      Log.e("WeatherRefreshWorker", "Weather refresh failed", e)
+                      applicationContext.getSharedPreferences("weather_widget", android.content.Context.MODE_PRIVATE)
+                          .edit().putString("status", "Update failed — open app and retry").apply()
+                      Result.retry()
+                  }
+              }
+
+              private suspend fun getLocation(): Location? {
+                  val fine = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                  val coarse = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                  if (!fine && !coarse) return null
+                  return try { LocationServices.getFusedLocationProviderClient(applicationContext).lastLocation.await() }
+                  catch (_: SecurityException) { null }
+                  catch (_: Exception) { null }
+              }
+
+              private fun fetchWeather(lat: Double, lon: Double): Weather {
+                  val endpoint = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&hourly=precipitation_probability&forecast_days=1&timezone=auto"
+                  val connection = URL(endpoint).openConnection() as HttpURLConnection
+                  connection.connectTimeout = 15000
+                  connection.readTimeout = 15000
+                  connection.requestMethod = "GET"
+                  try {
+                      val code = connection.responseCode
+                      if (code !in 200..299) throw IllegalStateException("Weather API returned HTTP $code")
+                      val root = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                      val current = root.getJSONObject("current")
+                      val hourly = root.getJSONObject("hourly")
+                      val hour = current.getString("time").take(13)
+                      var rain = 0
+                      val times = hourly.getJSONArray("time")
+                      val probabilities = hourly.getJSONArray("precipitation_probability")
+                      for (i in 0 until times.length()) {
+                          if (times.getString(i).startsWith(hour)) {
+                              rain = probabilities.optInt(i)
+                              break
+                          }
+                      }
+                      val temp = current.getDouble("temperature_2m")
+                      val feels = current.getDouble("apparent_temperature")
+                      val humidity = current.getInt("relative_humidity_2m")
+                      val wind = current.getDouble("wind_speed_10m")
+                      val codeValue = current.getInt("weather_code")
+                      val description = when (codeValue) {
+                          0 -> "Clear sky"; 1 -> "Mostly clear"; 2 -> "Partly cloudy"; 3 -> "Overcast"
+                          45, 48 -> "Foggy conditions"; in 51..57 -> "Drizzle"; in 61..67 -> "Rain"
+                          in 71..77 -> "Snow"; in 80..82 -> "Rain showers"; in 85..86 -> "Snow showers"
+                          in 95..99 -> "Thunderstorm"; else -> "Current conditions"
+                      }
+                      val top = when {
+                          feels >= 32 -> "Breathable cotton T-shirt or linen shirt."
+                          feels >= 25 -> "T-shirt or lightweight casual shirt."
+                          feels >= 18 -> "Shirt with a light overshirt."
+                          feels >= 12 -> "Sweater or hoodie with full-length trousers."
+                          else -> "Warm jacket and full-length trousers."
+                      }
+                      val bottom = when {
+                          feels >= 30 -> "Lightweight relaxed trousers or shorts."
+                          feels >= 20 -> "Jeans or chinos."
+                          else -> "Full-length trousers."
+                      }
+                      val wet = rain >= 35 || codeValue in 51..67 || codeValue in 80..82 || codeValue in 95..99
+                      val extra = buildString {
+                          append(bottom).append(" ")
+                          append(if (wet) "Choose grippy shoes; avoid suede. Carry an umbrella." else "Sneakers or comfortable everyday shoes.")
+                          if (wind >= 25) append(" It is windy; secure loose layers.")
+                          if (feels >= 30) append(" Stay hydrated; avoid heavy fabrics.")
+                      }
+                      return Weather(temp, feels, humidity, wind, rain, description, top, extra)
+                  } finally {
+                      connection.disconnect()
+                  }
+              }
+
+              private data class Weather(
+                  val temp: Double, val feels: Double, val humidity: Int, val wind: Double,
+                  val rain: Int, val description: String, val outfit: String, val extra: String
+              )
+          }
+          EOF
+
+          cat > WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherWidget.kt <<'EOF'
+          package com.argha.weatheroutfit
+
+          import android.content.Context
+          import android.graphics.Color
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.glance.GlanceId
+          import androidx.glance.GlanceModifier
+          import androidx.glance.appwidget.GlanceAppWidget
+          import androidx.glance.appwidget.GlanceAppWidgetReceiver
+          import androidx.glance.appwidget.provideContent
+          import androidx.glance.background
+          import androidx.glance.layout.Alignment
+          import androidx.glance.layout.Column
+          import androidx.glance.layout.Row
+          import androidx.glance.layout.Spacer
+          import androidx.glance.layout.fillMaxSize
+          import androidx.glance.layout.fillMaxWidth
+          import androidx.glance.layout.height
+          import androidx.glance.layout.padding
+          import androidx.glance.text.FontWeight
+          import androidx.glance.text.Text
+          import androidx.glance.text.TextStyle
+          import androidx.glance.unit.ColorProvider
+
+          class WeatherOutfitWidget : GlanceAppWidget() {
+              override suspend fun provideGlance(context: Context, id: GlanceId) {
+                  val prefs = context.getSharedPreferences("weather_widget", Context.MODE_PRIVATE)
+                  val temperature = prefs.getString("temperature", "--°") ?: "--°"
+                  val feels = prefs.getString("feels", "Feels like --°") ?: "Feels like --°"
+                  val description = prefs.getString("description", "Waiting for forecast") ?: "Waiting for forecast"
+                  val humidity = prefs.getString("humidity", "--") ?: "--"
+                  val wind = prefs.getString("wind", "--") ?: "--"
+                  val rain = prefs.getString("rain", "--") ?: "--"
+                  val outfit = prefs.getString("outfit", "Open the app and tap refresh.") ?: ""
+                  val extra = prefs.getString("extra", "Weather-based outfit advice will appear here.") ?: ""
+                  val place = prefs.getString("place", "Your location") ?: "Your location"
+                  val updated = prefs.getString("updated", "Not updated yet") ?: "Not updated yet"
+                  val status = prefs.getString("status", "Waiting for first refresh") ?: ""
+
+                  provideContent {
+                      Column(
+                          modifier = GlanceModifier.fillMaxSize()
+                              .background(ColorProvider(Color.rgb(20, 32, 48)))
+                              .padding(14.dp),
+                          verticalAlignment = Alignment.Top,
+                          horizontalAlignment = Alignment.Start
+                      ) {
+                          Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                              Column {
+                                  Text("WEATHER + OUTFIT", style = TextStyle(color = ColorProvider(Color.rgb(165, 187, 207)), fontSize = 10.sp, fontWeight = FontWeight.Bold))
+                                  Text(place, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 15.sp, fontWeight = FontWeight.Bold))
+                              }
+                              Text(temperature, style = TextStyle(color = ColorProvider(Color.rgb(255, 218, 143)), fontSize = 28.sp, fontWeight = FontWeight.Bold))
+                          }
+                          Text(description, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 13.sp))
+                          Text(feels, style = TextStyle(color = ColorProvider(Color.rgb(180, 197, 213)), fontSize = 11.sp))
+                          Spacer(GlanceModifier.height(8.dp))
+                          Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                              Column { Text("HUMIDITY", style = TextStyle(color = ColorProvider(Color.rgb(145, 166, 187)), fontSize = 9.sp)); Text(humidity, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold)) }
+                              Column { Text("WIND", style = TextStyle(color = ColorProvider(Color.rgb(145, 166, 187)), fontSize = 9.sp)); Text(wind, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold)) }
+                              Column { Text("RAIN", style = TextStyle(color = ColorProvider(Color.rgb(145, 166, 187)), fontSize = 9.sp)); Text(rain, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold)) }
+                          }
+                          Spacer(GlanceModifier.height(8.dp))
+                          Column(modifier = GlanceModifier.fillMaxWidth().background(ColorProvider(Color.rgb(37, 55, 74))).padding(10.dp)) {
+                              Text("WHAT TO WEAR", style = TextStyle(color = ColorProvider(Color.rgb(255, 218, 143)), fontSize = 10.sp, fontWeight = FontWeight.Bold))
+                              Text(outfit, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                              Text(extra, style = TextStyle(color = ColorProvider(Color.rgb(202, 215, 228)), fontSize = 10.sp))
+                          }
+                          Spacer(GlanceModifier.height(5.dp))
+                          Text("Updated $updated · $status", style = TextStyle(color = ColorProvider(Color.rgb(130, 151, 172)), fontSize = 9.sp))
+                      }
+                  }
+              }
+          }
+
+          class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
+              override val glanceAppWidget: GlanceAppWidget = WeatherOutfitWidget()
+          }
+          EOF
       - name: Configure Android JVM targets
         run: |
           cat > WeatherOutfitAdvisor/app/build.gradle.kts <<'EOF'
