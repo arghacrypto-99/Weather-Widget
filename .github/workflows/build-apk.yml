@@ -94,8 +94,8 @@ jobs:
           }
           EOF
 
-      - name: Upgrade Kotlin compiler
-        run: sed -i 's/2.0.21/2.1.20/g' WeatherOutfitAdvisor/build.gradle.kts
+      - name: Use Kotlin 1.9 compiler
+        run: sed -i 's/2.0.21/1.9.24/g' WeatherOutfitAdvisor/build.gradle.kts
 
       - name: Build debug APK
         working-directory: WeatherOutfitAdvisor
