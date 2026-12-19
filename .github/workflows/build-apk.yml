@@ -161,10 +161,11 @@ jobs:
                           .putString("status", "Updated")
                           .apply()
 
-                      val manager = androidx.glance.appwidget.GlanceAppWidgetManager(applicationContext)
-                      manager.getGlanceIds(WeatherOutfitWidget::class.java).forEach { id ->
-                          WeatherOutfitWidget().update(applicationContext, id)
-                      }
+                      val appWidgetManager = android.appwidget.AppWidgetManager.getInstance(applicationContext)
+                      val component = android.content.ComponentName(applicationContext, WeatherWidgetReceiver::class.java)
+                      val widgetIds = appWidgetManager.getAppWidgetIds(component)
+                      val views = WeatherWidgetReceiver.buildRemoteViews(applicationContext)
+                      appWidgetManager.updateAppWidget(widgetIds, views)
                       Result.success()
                   } catch (e: Exception) {
                       Log.e("WeatherRefreshWorker", "Weather refresh failed", e)
@@ -251,83 +252,59 @@ jobs:
           cat > WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherWidget.kt <<'EOF'
           package com.argha.weatheroutfit
 
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.ComponentName
           import android.content.Context
-          import android.graphics.Color
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import androidx.glance.GlanceId
-          import androidx.glance.GlanceModifier
-          import androidx.glance.appwidget.GlanceAppWidget
-          import androidx.glance.appwidget.GlanceAppWidgetReceiver
-          import androidx.glance.appwidget.provideContent
-          import androidx.glance.background
-          import androidx.glance.layout.Alignment
-          import androidx.glance.layout.Column
-          import androidx.glance.layout.Row
-          import androidx.glance.layout.Spacer
-          import androidx.glance.layout.fillMaxSize
-          import androidx.glance.layout.fillMaxWidth
-          import androidx.glance.layout.height
-          import androidx.glance.layout.padding
-          import androidx.glance.text.FontWeight
-          import androidx.glance.text.Text
-          import androidx.glance.text.TextStyle
-          import androidx.glance.unit.ColorProvider
+          import android.widget.RemoteViews
 
-          class WeatherOutfitWidget : GlanceAppWidget() {
-              override suspend fun provideGlance(context: Context, id: GlanceId) {
-                  val prefs = context.getSharedPreferences("weather_widget", Context.MODE_PRIVATE)
-                  val temperature = prefs.getString("temperature", "--°") ?: "--°"
-                  val feels = prefs.getString("feels", "Feels like --°") ?: "Feels like --°"
-                  val description = prefs.getString("description", "Waiting for forecast") ?: "Waiting for forecast"
-                  val humidity = prefs.getString("humidity", "--") ?: "--"
-                  val wind = prefs.getString("wind", "--") ?: "--"
-                  val rain = prefs.getString("rain", "--") ?: "--"
-                  val outfit = prefs.getString("outfit", "Open the app and tap refresh.") ?: ""
-                  val extra = prefs.getString("extra", "Weather-based outfit advice will appear here.") ?: ""
-                  val place = prefs.getString("place", "Your location") ?: "Your location"
-                  val updated = prefs.getString("updated", "Not updated yet") ?: "Not updated yet"
-                  val status = prefs.getString("status", "Waiting for first refresh") ?: ""
+          class WeatherWidgetReceiver : AppWidgetProvider() {
+              override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+                  val views = buildRemoteViews(context)
+                  manager.updateAppWidget(ids, views)
+              }
 
-                  provideContent {
-                      Column(
-                          modifier = GlanceModifier.fillMaxSize()
-                              .background(ColorProvider(Color.rgb(20, 32, 48)))
-                              .padding(14.dp),
-                          verticalAlignment = Alignment.Top,
-                          horizontalAlignment = Alignment.Start
-                      ) {
-                          Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                              Column {
-                                  Text("WEATHER + OUTFIT", style = TextStyle(color = ColorProvider(Color.rgb(165, 187, 207)), fontSize = 10.sp, fontWeight = FontWeight.Bold))
-                                  Text(place, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 15.sp, fontWeight = FontWeight.Bold))
-                              }
-                              Text(temperature, style = TextStyle(color = ColorProvider(Color.rgb(255, 218, 143)), fontSize = 28.sp, fontWeight = FontWeight.Bold))
-                          }
-                          Text(description, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 13.sp))
-                          Text(feels, style = TextStyle(color = ColorProvider(Color.rgb(180, 197, 213)), fontSize = 11.sp))
-                          Spacer(GlanceModifier.height(8.dp))
-                          Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                              Column { Text("HUMIDITY", style = TextStyle(color = ColorProvider(Color.rgb(145, 166, 187)), fontSize = 9.sp)); Text(humidity, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold)) }
-                              Column { Text("WIND", style = TextStyle(color = ColorProvider(Color.rgb(145, 166, 187)), fontSize = 9.sp)); Text(wind, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold)) }
-                              Column { Text("RAIN", style = TextStyle(color = ColorProvider(Color.rgb(145, 166, 187)), fontSize = 9.sp)); Text(rain, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold)) }
-                          }
-                          Spacer(GlanceModifier.height(8.dp))
-                          Column(modifier = GlanceModifier.fillMaxWidth().background(ColorProvider(Color.rgb(37, 55, 74))).padding(10.dp)) {
-                              Text("WHAT TO WEAR", style = TextStyle(color = ColorProvider(Color.rgb(255, 218, 143)), fontSize = 10.sp, fontWeight = FontWeight.Bold))
-                              Text(outfit, style = TextStyle(color = ColorProvider(Color.WHITE), fontSize = 12.sp, fontWeight = FontWeight.Bold))
-                              Text(extra, style = TextStyle(color = ColorProvider(Color.rgb(202, 215, 228)), fontSize = 10.sp))
-                          }
-                          Spacer(GlanceModifier.height(5.dp))
-                          Text("Updated $updated · $status", style = TextStyle(color = ColorProvider(Color.rgb(130, 151, 172)), fontSize = 9.sp))
-                      }
+              companion object {
+                  fun buildRemoteViews(context: Context): RemoteViews {
+                      val prefs = context.getSharedPreferences("weather_widget", Context.MODE_PRIVATE)
+                      val views = RemoteViews(context.packageName, R.layout.weather_widget)
+                      views.setTextViewText(R.id.widget_place, prefs.getString("place", "Howrah") ?: "Howrah")
+                      views.setTextViewText(R.id.widget_temperature, prefs.getString("temperature", "--°") ?: "--°")
+                      views.setTextViewText(R.id.widget_description, prefs.getString("description", "Open app and refresh") ?: "")
+                      views.setTextViewText(R.id.widget_feels, prefs.getString("feels", "Feels like --°") ?: "")
+                      views.setTextViewText(R.id.widget_humidity, "Humidity  " + (prefs.getString("humidity", "--") ?: "--"))
+                      views.setTextViewText(R.id.widget_wind, "Wind  " + (prefs.getString("wind", "--") ?: "--"))
+                      views.setTextViewText(R.id.widget_rain, "Rain  " + (prefs.getString("rain", "--") ?: "--"))
+                      views.setTextViewText(R.id.widget_outfit, prefs.getString("outfit", "Tap refresh in the app for outfit advice.") ?: "")
+                      views.setTextViewText(R.id.widget_extra, prefs.getString("extra", "") ?: "")
+                      views.setTextViewText(R.id.widget_updated, "Updated " + (prefs.getString("updated", "not yet") ?: "not yet"))
+                      return views
                   }
               }
           }
+          EOF
 
-          class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
-              override val glanceAppWidget: GlanceAppWidget = WeatherOutfitWidget()
-          }
+          mkdir -p WeatherOutfitAdvisor/app/src/main/res/layout
+          cat > WeatherOutfitAdvisor/app/src/main/res/layout/weather_widget.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:padding="14dp"
+              android:background="#142030">
+              <TextView android:id="@+id/widget_place" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Howrah" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+              <TextView android:id="@+id/widget_temperature" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="--°" android:textColor="#FFDA8F" android:textSize="30sp" android:textStyle="bold" />
+              <TextView android:id="@+id/widget_description" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Waiting for forecast" android:textColor="#FFFFFF" android:textSize="13sp" />
+              <TextView android:id="@+id/widget_feels" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Feels like --°" android:textColor="#B4C5D5" android:textSize="11sp" />
+              <TextView android:id="@+id/widget_humidity" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Humidity --" android:textColor="#FFFFFF" android:textSize="11sp" />
+              <TextView android:id="@+id/widget_wind" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Wind --" android:textColor="#FFFFFF" android:textSize="11sp" />
+              <TextView android:id="@+id/widget_rain" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Rain --" android:textColor="#FFFFFF" android:textSize="11sp" />
+              <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="WHAT TO WEAR" android:textColor="#FFDA8F" android:textSize="10sp" android:textStyle="bold" android:paddingTop="7dp" />
+              <TextView android:id="@+id/widget_outfit" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Tap refresh in the app." android:textColor="#FFFFFF" android:textSize="12sp" android:textStyle="bold" />
+              <TextView android:id="@+id/widget_extra" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="" android:textColor="#CAD7E4" android:textSize="10sp" />
+              <TextView android:id="@+id/widget_updated" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Updated --" android:textColor="#8297AC" android:textSize="9sp" android:paddingTop="5dp" />
+          </LinearLayout>
           EOF
       - name: Configure Android JVM targets
         run: |
