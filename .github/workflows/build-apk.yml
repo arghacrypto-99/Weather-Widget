@@ -39,6 +39,20 @@ jobs:
       - name: Extract Android project
         run: unzip -q WeatherOutfitAdvisor-Android-Source.zip
 
+      - name: Fix Glance imports for current APIs
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherWidget.kt")
+          s = p.read_text()
+          s = s.replace("import androidx.glance.layout.defaultWeight\\n", "")
+          s = s.replace("import androidx.glance.unit.dp", "import androidx.compose.ui.unit.dp")
+          s = s.replace("import androidx.glance.unit.sp", "import androidx.compose.ui.unit.sp")
+          s = s.replace(".defaultWeight()", "")
+          s = s.replace("Color.White", "Color.WHITE")
+          p.write_text(s)
+          PY
+
       - name: Configure Android JVM targets
         run: |
           cat > WeatherOutfitAdvisor/app/build.gradle.kts <<'EOF'
