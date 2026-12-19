@@ -39,6 +39,16 @@ jobs:
       - name: Extract Android project
         run: unzip -q WeatherOutfitAdvisor-Android-Source.zip
 
+      - name: Inspect original app sources for runtime diagnosis
+        run: |
+          unzip -q WeatherOutfitAdvisor-Android-Source.zip
+          echo '===== MAIN ACTIVITY ====='
+          cat WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/MainActivity.kt
+          echo '===== REFRESH WORKER ====='
+          cat WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherRefreshWorker.kt
+          echo '===== MANIFEST ====='
+          cat WeatherOutfitAdvisor/app/src/main/AndroidManifest.xml
+
       - name: Use SharedPreferences for widget state
         run: |
           cat > WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherWidget.kt <<'EOF'
