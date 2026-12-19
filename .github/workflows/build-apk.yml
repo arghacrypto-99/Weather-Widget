@@ -45,7 +45,7 @@ jobs:
           from pathlib import Path
           p = Path("WeatherOutfitAdvisor/app/src/main/java/com/argha/weatheroutfit/WeatherWidget.kt")
           s = p.read_text()
-          s = s.replace("import androidx.glance.layout.defaultWeight\\n", "")
+          s = "\\n".join(line for line in s.splitlines() if "import androidx.glance.layout.defaultWeight" not in line)
           s = s.replace("import androidx.glance.unit.dp", "import androidx.compose.ui.unit.dp")
           s = s.replace("import androidx.glance.unit.sp", "import androidx.compose.ui.unit.sp")
           s = s.replace(".defaultWeight()", "")
