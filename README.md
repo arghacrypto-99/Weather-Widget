@@ -27,12 +27,7 @@ A native Android weather home-screen widget that turns local weather conditions 
 
 Weather forecasts are retrieved from [Open-Meteo](https://open-meteo.com/) over HTTPS. The app requests current conditions, hourly forecast data, and daily sunrise/sunset values.
 
-The app uses the device's last known location when location permission is available. If a location cannot be obtained, it falls back to approximate Howrah coordinates:
-
-- Latitude: `22.5958`
-- Longitude: `88.2636`
-
-The fallback is approximate and should not be treated as a precise device location.
+The app uses the device's last known location when location permission is available. If a location cannot be obtained, it uses a generic fallback location configured in the app. This fallback is approximate and should not be treated as a precise device location.
 
 ## Permissions
 
@@ -69,7 +64,7 @@ The generated APK is a debug build, not a Play Store release. For a production r
 
 - The periodic refresh interval is 30 minutes, but WorkManager is not an exact clock. Android can delay background work due to Doze mode, battery optimisation, connectivity, or system scheduling.
 - Manual refresh requests a one-time worker; it still needs an available network connection.
-- Location uses the last known device location. If Android has no recent location available, the app uses the approximate Howrah fallback.
+- Location uses the last known device location. If Android has no recent location available, the app uses the configured approximate fallback location.
 - Weather descriptions and outfit suggestions are rule-based guidance, not a guarantee of actual conditions or a substitute for checking severe-weather alerts.
 
 ## Repository
